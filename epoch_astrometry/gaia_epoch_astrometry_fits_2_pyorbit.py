@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Espande l'astrometria Gaia DR4 da FITS a una riga per CCD.
+"""Expand Gaia DR4 epoch astrometry from FITS into one row per CCD.
 
-Uso: python gaia_fits_to_pyorbit.py [input.fits] [output_af.dat] [output_agis.dat]
-Richiede astropy e numpy. Gli indici di transito e CCD sono zero-based:
-CCD 0 = SkyMapper, CCD 1 = AF1, ecc.; gli indici originali sono conservati.
+Usage: python gaia_epoch_astrometry_fits_2_pyorbit.py [input.fits] [output_af.dat] [output_agis.dat]
+Requires astropy and numpy. Transit and CCD indices are zero-based:
+CCD 0 = SkyMapper, CCD 1 = AF1, etc.; original indices are preserved.
 """
 
-# Parametri PyORBIT: modificarli qui secondo la propria configurazione.
+# PyORBIT parameters: adjust these for your configuration.
 JIT = 0
 OFF = -1
 SUB = -1
@@ -47,11 +47,11 @@ def as_array(value, name, transit):
         try:
             value = json.loads(value)
         except json.JSONDecodeError as exc:
-            raise ValueError(f'Transito {transit}: JSON non valido in {name}') from exc
+            raise ValueError(f'Transit {transit}: invalid JSON in {name}') from exc
     if value is None:
         return []
     if not isinstance(value, (list, tuple, np.ndarray)):
-        raise ValueError(f'Transito {transit}: {name} non è una serie CCD')
+        raise ValueError(f'Transit {transit}: {name} is not a CCD array')
     return value
 
 
@@ -60,20 +60,20 @@ def convert(input_path, output_path, agis_path):
     required = set(CCD_COLUMNS) | {'obs_time_bary_corr', 'parallax_factor_al'}
     absent = required - set(table.colnames)
     if absent:
-        raise ValueError('Colonne mancanti: ' + ', '.join(sorted(absent)))
+        raise ValueError('Missing columns: ' + ', '.join(sorted(absent)))
     if 'source_id' in table.colnames and len(set(table['source_id'])) > 1:
-        raise ValueError('Il FITS contiene più sorgenti: selezionarne una prima della conversione.')
+        raise ValueError('The FITS file contains multiple sources: select one before conversion.')
     result = []
     skipped = 0
     skymapper = 0
     for transit_index, row in enumerate(table):
         arrays = {name: as_array(row[name], name, transit_index) for name in CCD_COLUMNS}
         n_ccd = len(arrays['obs_time_tcb'])
-        # Una serie vuota rappresenta dati mancanti; lunghezze diverse ma non
-        # vuote sono un errore, per non associare misure a CCD sbagliati.
+        # An empty array represents missing data; different nonempty array lengths
+        # are an error, to avoid associating measurements with the wrong CCD.
         for name, arr in arrays.items():
             if len(arr) not in (0, n_ccd):
-                raise ValueError(f'Transito {transit_index}: {name} ha {len(arr)} elementi, attesi {n_ccd}')
+                raise ValueError(f'Transit {transit_index}: {name} has {len(arr)} elements, expected {n_ccd}')
         for ccd_index in range(n_ccd):
             if ccd_index == 0:
                 skymapper += 1
@@ -83,8 +83,8 @@ def convert(input_path, output_path, agis_path):
             if missing(corr) or missing(parallax) or any(missing(v) for v in values.values()):
                 skipped += 1
                 continue
-            # TCB baricentrico: tempo di osservazione + correzione, in ns
-            # dal 2010-01-01T00:00:00 TCB, convertito in JD.
+            # Barycentric TCB: observation time + correction, in ns
+            # since 2010-01-01T00:00:00 TCB, converted to JD.
             time = JD_TCB_2010 + (int(values['obs_time_tcb']) + float(corr)) / NS_PER_DAY
             result.append((time, float(values['centroid_pos_al']),
                            float(values['centroid_pos_error_al']), JIT, OFF, SUB,
@@ -93,7 +93,7 @@ def convert(input_path, output_path, agis_path):
                            int(values['ccd_proc_flags']), float(values['ipd_error_al']),
                            float(values['calculated_pos_ac'])))
     if not result:
-        raise ValueError('Nessuna osservazione completa trovata; file di output non creato.')
+        raise ValueError('No complete observations found; output files were not created.')
     result.sort(key=lambda r: r[0])
     fmt = ('{:.12f} {:.12f} {:.12f} {} {} {} {:.12f} {:.12f} '
            '{} {} {} {} {:.12f} {:.12f}\n')
@@ -103,9 +103,9 @@ def convert(input_path, output_path, agis_path):
             out.write('# ' + HEADER + '\n')
             for item in rows:
                 out.write(fmt.format(*item))
-        print(f'{path}: {len(rows)} righe CCD, {len({item[8] for item in rows})} transiti')
-    print(f'Transiti nel FITS: {len(table)}; CCD SkyMapper esclusi: {skymapper}; '
-          f'CCD AF incompleti esclusi: {skipped}')
+        print(f'{path}: {len(rows)} CCD rows, {len({item[8] for item in rows})} transits')
+    print(f'Transits in FITS: {len(table)}; SkyMapper CCDs excluded: {skymapper}; '
+          f'Incomplete AF CCDs excluded: {skipped}')
 
 
 
@@ -117,7 +117,7 @@ def main():
     args = parser.parse_args()
     paths = [Path(p).resolve() for p in (args.input, args.output, args.output_agis)]
     if len(set(paths)) != 3:
-        parser.error('Input e i due output devono essere file diversi.')
+        parser.error('The input and both outputs must be different files.')
     convert(args.input, args.output, args.output_agis)
 
 
