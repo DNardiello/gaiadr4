@@ -80,7 +80,7 @@ Each file starts with a commented header and contains the following columns in o
 
 | # | Column | Meaning |
 | ---: | --- | --- |
-| 1 | `time` | Barycentric Julian date, TCB, in days. |
+| 1 | `time` | Barycentric Julian date in the TDB scale (BJD_TDB), in days. |
 | 2 | `value` | `centroid_pos_al`: along-scan centroid position, in mas. |
 | 3 | `error` | `centroid_pos_error_al`: formal along-scan centroid uncertainty, in mas. |
 | 4 | `jit` | User-defined PyORBIT jitter index. |
@@ -95,13 +95,13 @@ Each file starts with a commented header and contains the following columns in o
 | 13 | `ipd_error_al` | Along-scan image-parameter-determination uncertainty, in mas. |
 | 14 | `calculated_pos_ac` | Calculated across-scan local-plane coordinate, in mas. |
 
-The converter computes the time as
+The converter first computes the barycentric time in TCB as
 
 ```text
 JD_TCB = 2455197.5 + (obs_time_tcb + obs_time_bary_corr) / 86400e9
 ```
 
-Both input quantities are in nanoseconds; the reference epoch is 2010-01-01 00:00:00 TCB. This follows the time convention and barycentric correction used by [ESA's gaiasupdate](https://esa.github.io/gaia-supdate/_modules/gaiasupdate/epoch_astrometry.html). The converter does not convert TCB to TDB.
+Both input quantities are in nanoseconds; the reference epoch is 2010-01-01 00:00:00 TCB. This follows the time convention and barycentric correction used by [ESA's gaiasupdate](https://esa.github.io/gaia-supdate/_modules/gaiasupdate/epoch_astrometry.html). The converter then uses `astropy.time.Time` to convert this barycentric TCB time to TDB; the output `time` column is BJD_TDB. The barycentric correction is applied only once, before the time-scale conversion. The output filenames are unchanged, so rerunning the converter overwrites any previous TCB outputs.
 
 ## Choosing a sample
 

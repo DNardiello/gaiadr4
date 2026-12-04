@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.table import Table
+from astropy.time import Time
 
 JD_TCB_2010 = 2455197.5
 NS_PER_DAY = 86400 * 10**9
@@ -83,9 +84,10 @@ def convert(input_path, output_path, agis_path):
             if missing(corr) or missing(parallax) or any(missing(v) for v in values.values()):
                 skipped += 1
                 continue
-            # Barycentric TCB: observation time + correction, in ns
-            # since 2010-01-01T00:00:00 TCB, converted to JD.
-            time = JD_TCB_2010 + (int(values['obs_time_tcb']) + float(corr)) / NS_PER_DAY
+            # Apply Gaia's barycentric correction, then convert TCB to TDB.
+            # A two-part JD preserves precision during the scale conversion.
+            tcb_days = (int(values['obs_time_tcb']) + float(corr)) / NS_PER_DAY
+            time = Time(JD_TCB_2010, tcb_days, format='jd', scale='tcb').tdb.jd
             result.append((time, float(values['centroid_pos_al']),
                            float(values['centroid_pos_error_al']), JIT, OFF, SUB,
                            float(values['scan_pos_angle']), float(parallax),
