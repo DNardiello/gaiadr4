@@ -4,18 +4,19 @@ These scripts retrieve Gaia epoch astrometry for one source and convert the FITS
 
 ## Scripts and requirements
 
-- `epoch_astrometry.py` retrieves a Gaia DataLink epoch-astrometry table and saves it as ECSV, FITS and CSV.
+- `epoch_astrometry.py` retrieves epoch astrometry from the ESA Gaia Archive and saves it as ECSV, FITS and CSV.
+- `epoch_astrometry_aip.py` retrieves the same type of data from Gaia@AIP using its TAP and Data Delivery services.
 - `gaia_epoch_astrometry_fits_2_pyorbit.py` expands the FITS table into one row per CCD measurement and creates two filtered ASCII files.
 
 Use **Python 3.12 or later** for the scripts as currently written. The download script imports NumPy, pandas, Astropy, Matplotlib, Astroquery and `gaiasupdate`; the converter requires only NumPy and Astropy. For example:
 
 ```bash
-python -m pip install numpy pandas astropy matplotlib astroquery gaiasupdate
+python -m pip install numpy pandas astropy matplotlib astroquery gaiasupdate "pyvo>=1.7" requests
 ```
 
 The download script also imports `utils`, which is not included here and is not used by the script. Supply the intended module or remove that unused import before running it. Retrieving the data requires network access and a Gaia Archive account.
 
-## 1. Download epoch astrometry
+## 1. Download epoch astrometry from ESA
 
 Edit `epoch_astrometry.py` before running it:
 
@@ -38,6 +39,44 @@ The script writes the following files in the current working directory, overwrit
 | `epoch_astrometry.csv` | CSV representation of the table. |
 
 For FITS and CSV output, the script serializes array-valued and object-valued columns as JSON strings. Each input table row represents a field-of-view transit, with CCD-level quantities stored in arrays.
+
+## Alternative: download epoch astrometry from Gaia@AIP
+
+`epoch_astrometry_aip.py` retrieves one Gaia DR4 source through the [Gaia@AIP Data Delivery Service](https://gaia.aip.de/cms/services/data-delivery-service). The script first submits a TAP query selecting the `source_id` from `gaiadr4.gaia_source`, then requests the `epoch_astrometry` product for that query job. AIP distributes this product through Data Delivery rather than a direct query of the epoch-astrometry table.
+
+This script requires NumPy, Astropy, requests and PyVO 1.7 or later. A Gaia@AIP account and API token are required; these are separate from ESA Gaia Archive credentials. After signing in to Gaia@AIP, open the user menu and select **API Token**. See the [AIP scripted-access guide](https://gaia.aip.de/cms/services/scripted-access/) for details.
+
+Run the script with the desired Gaia DR4 source ID:
+
+```bash
+python epoch_astrometry_aip.py 600698184764497664
+```
+
+If no token is provided by another method, the script prompts for it without displaying the entered characters. Alternatively, place the token in a local file outside the repository and pass its path:
+
+```bash
+python epoch_astrometry_aip.py 600698184764497664 --token-file ~/.config/gaia/aip_token
+```
+
+Restrict access to a token file, for example with `chmod 600 ~/.config/gaia/aip_token`. The token is stored as plain text in that file. Keep it out of the repository, scripts and shared logs. As another option, the script reads `GAIA_AIP_TOKEN` from the environment if `--token-file` is not supplied. The file or environment variable can contain the token with or without the `Token ` prefix.
+
+The script prints the server-side TAP and Data Delivery job URLs. It writes the following files in the current directory; use `--output-dir /path/to/existing/directory` to select another directory. It stops without overwriting existing output files.
+
+| File | Contents |
+| --- | --- |
+| `epoch_astrometry_aip_<source_id>.fits` | FITS table with CCD arrays encoded as JSON strings. |
+| `epoch_astrometry_aip_<source_id>.csv` | CSV table with CCD arrays encoded as JSON strings. |
+| `epoch_astrometry_aip_<source_id>.ecsv` | Astropy ECSV table. |
+
+To convert the downloaded FITS into the two PyORBIT files, pass it explicitly to the converter:
+
+```bash
+python gaia_epoch_astrometry_fits_2_pyorbit.py \
+    epoch_astrometry_aip_600698184764497664.fits \
+    epoch_astrometry_pyorbit_af.dat epoch_astrometry_pyorbit_agis.dat
+```
+
+The AIP download has not yet been tested end to end with a live account. Local tests verified the serialization and conversion of representative CCD arrays; actual responses depend on the service.
 
 ## 2. Convert to CCD-level ASCII
 
@@ -70,7 +109,7 @@ OFF = -1
 SUB = -1
 ```
 
-The converter handles both CCD arrays and the JSON-encoded arrays produced by the download script. It skips a CCD row if any field needed for the output is missing, masked, null, NaN or infinite. It checks CCD-array lengths and stops on incompatible nonempty arrays, rather than silently associating values with the wrong CCD. It expects a single source per file and rejects multiple sources when a `source_id` column is present. Rows are sorted by time.
+The converter handles both CCD arrays and the JSON-encoded arrays produced by the download scripts. It skips a CCD row if any field needed for the output is missing, masked, null, NaN or infinite. It checks CCD-array lengths and stops on incompatible nonempty arrays, rather than silently associating values with the wrong CCD. It expects a single source per file and rejects multiple sources when a `source_id` column is present. Rows are sorted by time.
 
 `transit_index` is the original zero-based row index in the FITS table, not Gaia's `transit_id`; it can have gaps after filtering. `ccd_index` is the original zero-based array index: 0 is SkyMapper, 1 is AF1, and so on. The source `transit_id` is not included in the exported files; use `transit_index` to locate the corresponding row in the original FITS table.
 
