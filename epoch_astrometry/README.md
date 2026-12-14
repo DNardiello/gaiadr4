@@ -7,8 +7,9 @@ These scripts retrieve Gaia epoch astrometry for one source and convert the FITS
 - `epoch_astrometry.py` retrieves epoch astrometry from the ESA Gaia Archive and saves it as ECSV, FITS and CSV.
 - `epoch_astrometry_aip.py` retrieves the same type of data from Gaia@AIP using its TAP and Data Delivery services.
 - `gaia_epoch_astrometry_fits_2_pyorbit.py` expands the FITS table into one row per CCD measurement and creates two filtered ASCII files.
+- `plot_gaia_astrometric_orbit.py` plots the stellar reflex motion and the planet orbit relative to its host star from PyORBIT results.
 
-Use **Python 3.12 or later** for the scripts as currently written. The download script imports NumPy, pandas, Astropy, Matplotlib, Astroquery and `gaiasupdate`; the converter requires only NumPy and Astropy. For example:
+Use **Python 3.12 or later** for the scripts as currently written. The download script imports NumPy, pandas, Astropy, Matplotlib, Astroquery and `gaiasupdate`; the converter requires only NumPy and Astropy; the plotting script requires NumPy and Matplotlib. For example:
 
 ```bash
 python -m pip install numpy pandas astropy matplotlib astroquery gaiasupdate "pyvo>=1.7" requests
@@ -147,6 +148,74 @@ Both input quantities are in nanoseconds; the reference epoch is 2010-01-01 00:0
 The AF file retains complete observations regardless of whether AGIS used them or whether their processing flags are nonzero. The AGIS file makes it possible to compare against the subset used in the Gaia solution. Neither file applies an error threshold or a `ccd_proc_flags == 0` cut. A nonzero flag does not always mean the observation failed: see the [gaiasupdate flag definitions](https://esa.github.io/gaia-supdate/_modules/gaiasupdate/utils.html) before choosing a stricter selection. Inspect uncertainties and fit residuals for the scientific application.
 
 For the example FITS used to develop the converter, the AF file contains 546 CCD measurements from 62 transits and the AGIS subset contains 469 measurements from 53 transits. Counts depend on the input source and file.
+
+## 3. Plot the stellar reflex motion and planet orbit
+
+`plot_gaia_astrometric_orbit.py` reads PyORBIT 12 results and produces a four-panel PNG or PDF:
+
+- **Stellar reflex motion:** the sky-projected motion of the star relative to the system barycentre, in mas. This approximates the photocentre motion when the companion contributes negligible light.
+- **Planet orbit:** the sky-projected planet position relative to the star, in AU. The star is fixed at `(0, 0)`. The plot lists the central sample's relative semimajor axis `a`, eccentricity `e`, inclination `i`, planet argument of periastron `omega_p` and ascending-node longitude `Omega`.
+- **Two time-series panels:** east and north components of the stellar reflex motion.
+
+The black points and error segments on the stellar panels are **model-conditioned along-scan constraints**: Gaia measures the along-scan coordinate, while the across-scan coordinate comes from the chosen central model. They are not independent two-dimensional Gaia positions. The planet panel is derived from the same model; it does not show directly imaged planet measurements. Astrometry alone has a 180-degree ascending-node ambiguity.
+
+### Required PyORBIT outputs
+
+Run `pyorbit_results` for the fit with the options that write posterior samples and model files, for example:
+
+```bash
+pyorbit_results emcee config.yaml -wp True -ws True -w True
+```
+
+The plot directory must contain aligned physical planet samples in `planet_samples/`, sampler values and scores in `all_samples/`, and the corresponding model file in `MAP_model_files/`, `sampleMED_model_files/` or `model_files/`. The `pyorbit_results` log is also needed to identify the stellar sampler transformations and, by default, the global reference time. The script reads planet parameters in physical units; it does not treat sampled `cos(i)` or logarithmic masses as degrees or physical masses.
+
+For example, with the input data and results in the current directory:
+
+```bash
+python plot_gaia_astrometric_orbit.py \
+    --plot-dir gaia5b/emcee_plot \
+    --data gaia5b.txt \
+    --results-log gaia5b_results.log \
+    --dataset gaia4_epoch_astrometry \
+    --orbit-model gaia_astrometric_companion_b \
+    --planet b \
+    --central map \
+    --output gaia5b_orbit.png
+```
+
+Adjust `--dataset` and `--orbit-model` to match the expanded names used in your fit and model filenames. To specify a model file directly, use `--model-file /path/to/file.dat`. `--central map` selects the maximum-posterior sample; `samplemed` selects PyORBIT's sample closest to the median. With `median`, the script uses an approximate physical sample and warns that it may not coincide with PyORBIT's coordinate-wise median model.
+
+The script compares the central orbit projected along each scan with the selected PyORBIT model file and reports the maximum difference in mas. A warning means the chosen samples, model file, reference epoch or scan-angle conventions should be checked. `--tref` can override the global orbital reference epoch in BJD, but the results log is still needed for the stellar sampling spaces. This global epoch is distinct from Gaia's catalogue reference epoch.
+
+### Axis limits and star symbol
+
+The four limits options accept `MIN MAX` in increasing numerical order:
+
+| Option | Panel and units |
+| --- | --- |
+| `--xlim MIN MAX` | Stellar reflex Δα*, in mas. |
+| `--ylim MIN MAX` | Stellar reflex Δδ, in mas. |
+| `--planet-xlim MIN MAX` | Planet-relative Δα*, in AU. |
+| `--planet-ylim MIN MAX` | Planet-relative Δδ, in AU. |
+
+By default, the horizontal sky-coordinate axis is reversed, with east to the left. Supply limits as `MIN MAX` regardless; use `--keep-ra-direction` to display increasing Δα* from left to right.
+
+Customize the star symbol with `--star-marker` (a Matplotlib marker such as `'*'`, `'o'` or `'D'`), `--star-color` (a color name or hex code) and `--star-size` (marker area in points squared). In the stellar panel, the symbol marks the central-model star position at `--star-epoch` in BJD; by default it uses the fit's global reference time. In the planet-relative panel, the star remains at the origin and the planet dot marks the position at the same epoch.
+
+For example, append these options to the plotting command above:
+
+```bash
+    --xlim -1.5 1.5 --ylim -1.5 1.5 \
+    --planet-xlim -1 1 --planet-ylim -1 1 \
+    --star-marker '*' --star-color gold --star-size 120 \
+    --star-epoch 2460000
+```
+
+Place the options before `--output` or otherwise within the same command; do not run the fragment by itself. Use `--n-draws 100` to plot 100 posterior orbit realizations, or `--n-draws 0` to omit them. See all options with:
+
+```bash
+python plot_gaia_astrometric_orbit.py --help
+```
 
 ## References
 

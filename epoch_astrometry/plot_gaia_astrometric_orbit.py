@@ -5,9 +5,9 @@ The script uses the posterior samples written by ``pyorbit_results`` and the
 orbit-specific file written in ``model_files/``, ``MAP_model_files/`` or
 ``sampleMED_model_files/``.  It produces a three-panel figure:
 
-* sky-projected reflex orbit: Delta(alpha*) versus Delta(delta);
-* Delta(alpha*) versus time;
-* Delta(delta) versus time.
+* sky-projected stellar reflex motion (photocentre for a dark companion);
+* sky-projected planet orbit relative to the star;
+* stellar reflex Delta(alpha*) and Delta(delta) versus time.
 
 Because Gaia epoch astrometry supplies an along-scan (AL) coordinate rather
 than an independent two-dimensional position, the black sky-plane points are
@@ -158,12 +158,32 @@ def _check_aligned(arrays: Dict[str, np.ndarray]) -> None:
         raise ValueError(f"Posterior files are not aligned: {text}")
 
 
-def load_posterior_samples(plot_dir: Path, planet: str) -> PosteriorSamples:
+def load_physical_star_samples(all_dir: Path, results_log: Path, parameter: str) -> np.ndarray:
+    """Convert stellar sampler coordinates using the space reported by PyORBIT."""
+    text = results_log.read_text(encoding="utf-8", errors="replace")
+    block = re.search(r"----- common model:\s+star_parameters\s*\n(.*?)(?=\n\s*-----|\n\s*\*{5,}|\Z)", text, re.DOTALL)
+    if block is None:
+        raise ValueError(f"Cannot find star_parameters sampling spaces in {results_log}")
+    match = re.search(rf"(?m)^\s*{re.escape(parameter)}\s+id:\s*\d+\s+s:(\S+)", block.group(1))
+    if match is None:
+        raise ValueError(f"Cannot find the sampling space for stellar {parameter} in {results_log}")
+    values = _load_required(all_dir, f"star_parameters_{parameter}")
+    space = match.group(1)
+    if space == "Linear":
+        return values
+    if space == "Log_Base2":
+        return np.exp2(values)
+    if space == "Log_Base10":
+        return np.power(10.0, values)
+    raise ValueError(f"Unsupported sampling space for stellar {parameter}: {space}")
+
+
+def load_posterior_samples(plot_dir: Path, planet: str, results_log: Path) -> PosteriorSamples:
     """Load aligned samples written by PyORBIT get_results.
 
-    Derived planet samples are used when available.  Otherwise eccentricity,
-    omega and the physical planet mass are reconstructed from the sampler
-    variables in ``all_samples``.
+    Planet parameters are read in physical units from ``planet_samples``.
+    Stellar sampler variables are converted using their declared spaces in
+    the PyORBIT results log; no value-based scale guessing is performed.
     """
     all_dir = plot_dir / "all_samples"
     planet_dir = plot_dir / "planet_samples"
@@ -172,45 +192,21 @@ def load_posterior_samples(plot_dir: Path, planet: str) -> PosteriorSamples:
             f"Missing {all_dir}. Run pyorbit_results with '-ws True'."
         )
 
-    P = _load_required(all_dir, f"{planet}_P")
-    mean_long = _load_required(all_dir, f"{planet}_mean_long")
-    inclination = _load_required(all_dir, f"{planet}_i")
-    Omega = _load_required(all_dir, f"{planet}_Omega")
-    stellar_mass = _load_required(all_dir, "star_parameters_mass")
-    parallax = _load_required(all_dir, "star_parameters_parallax")
-
-    e = None
-    omega = None
-    mass_earth = None
-    if planet_dir.is_dir():
-        e = _load_optional(planet_dir, f"{planet}_e")
-        omega = _load_optional(planet_dir, f"{planet}_omega")
-        mass_earth = _load_optional(planet_dir, f"{planet}_M_Me")
-
-    if e is None or omega is None:
-        sre_coso = _load_optional(all_dir, f"{planet}_sre_coso")
-        sre_sino = _load_optional(all_dir, f"{planet}_sre_sino")
-        if sre_coso is not None and sre_sino is not None:
-            e = sre_coso**2 + sre_sino**2
-            omega = np.rad2deg(np.arctan2(sre_sino, sre_coso))
-        else:
-            e_coso = _load_optional(all_dir, f"{planet}_e_coso")
-            e_sino = _load_optional(all_dir, f"{planet}_e_sino")
-            if e_coso is None or e_sino is None:
-                raise FileNotFoundError(
-                    "Cannot reconstruct e and omega. Expected either derived "
-                    "planet samples or Eastman/Ford sampler variables."
-                )
-            e = np.hypot(e_coso, e_sino)
-            omega = np.rad2deg(np.arctan2(e_sino, e_coso))
-
-    if mass_earth is None:
-        sampled_mass = _load_required(all_dir, f"{planet}_M_Me")
-        # In the supplied YAML M_Me is sampled in Log_Base10 space.
-        if np.nanmedian(sampled_mass) < 20.0:
-            mass_earth = 10.0**sampled_mass
-        else:
-            mass_earth = sampled_mass
+    if not planet_dir.is_dir():
+        raise FileNotFoundError(
+            f"Missing {planet_dir}. Run pyorbit_results with '-wp True -ws True'."
+        )
+    # all_samples contains sampler coordinates (e.g. cos(i), log(mass));
+    # planet_samples contains the corresponding aligned physical parameters.
+    P = _load_required(planet_dir, f"{planet}_P")
+    mean_long = _load_required(planet_dir, f"{planet}_mean_long")
+    inclination = _load_required(planet_dir, f"{planet}_i")
+    Omega = _load_required(planet_dir, f"{planet}_Omega")
+    e = _load_required(planet_dir, f"{planet}_e")
+    omega = _load_required(planet_dir, f"{planet}_omega")
+    mass_earth = _load_required(planet_dir, f"{planet}_M_Me")
+    stellar_mass = load_physical_star_samples(all_dir, results_log, "mass")
+    parallax = load_physical_star_samples(all_dir, results_log, "parallax")
 
     log_probability = _load_optional(all_dir, "log_likelihood")
 
@@ -234,8 +230,8 @@ def load_posterior_samples(plot_dir: Path, planet: str) -> PosteriorSamples:
     finite = np.ones(P.size, dtype=bool)
     for value in arrays.values():
         finite &= np.isfinite(value)
-    finite &= (P > 0.0) & (e >= 0.0) & (e < 1.0)
-    finite &= (stellar_mass > 0.0) & (parallax > 0.0) & (mass_earth >= 0.0)
+    finite &= (P > 0.0) & (e >= 0.0) & (e < 1.0) & (inclination >= 0.0) & (inclination <= 180.0)
+    finite &= (stellar_mass > 0.0) & (parallax > 0.0) & (mass_earth > 0.0)
     if log_probability is not None:
         finite &= np.isfinite(log_probability)
 
@@ -258,9 +254,9 @@ def load_posterior_samples(plot_dir: Path, planet: str) -> PosteriorSamples:
 
 def parse_tref(results_log: Path) -> float:
     text = results_log.read_text(encoding="utf-8", errors="replace")
-    matches = re.findall(r"Reference Time Tref:\s*([+\-0-9.eE]+)", text)
+    matches = re.findall(r"Reference Time(?: Tref)?\s*:\s*([+\-0-9.eE]+)", text)
     if not matches:
-        raise ValueError(f"Cannot find 'Reference Time Tref' in {results_log}")
+        raise ValueError(f"Cannot find 'Reference Time' in {results_log}")
     return float(matches[-1])
 
 
@@ -315,11 +311,11 @@ def locate_model_file(
         "samplemed": "sampleMED_model_files",
         "median": "model_files",
     }[central]
-    candidate = plot_dir / directory_name / f"{dataset}_{orbit_model}_ b.dat"
+    candidate = plot_dir / directory_name / f"{dataset}_{orbit_model}.dat"
     if candidate.exists():
         return candidate
 
-    fallback = plot_dir / "model_files" / f"{dataset}_{orbit_model}_b.dat"
+    fallback = plot_dir / "model_files" / f"{dataset}_{orbit_model}.dat"
     if fallback.exists():
         print(
             f"WARNING: {candidate} is missing; using {fallback}. The black AL "
@@ -333,7 +329,7 @@ def locate_model_file(
     )
 
 
-def choose_central_index(samples: PosteriorSamples, mode: str) -> int:
+def choose_central_index(samples: PosteriorSamples, mode: str, results_log: Optional[Path] = None) -> int:
     if mode == "map":
         if samples.log_probability is None:
             print(
@@ -343,6 +339,20 @@ def choose_central_index(samples: PosteriorSamples, mode: str) -> int:
             )
         else:
             return int(np.nanargmax(samples.log_probability))
+
+    if mode == "samplemed" and results_log is not None and samples.log_probability is not None:
+        text = results_log.read_text(encoding="utf-8", errors="replace")
+        match = re.search(r"Parameters corresponding to the sample closest to the median values\s*\(\s*([+\-0-9.eE]+)\s*\)", text)
+        if match:
+            score = float(match.group(1))
+            index = int(np.argmin(np.abs(samples.log_probability - score)))
+            if np.isclose(samples.log_probability[index], score, rtol=0.0, atol=1e-8):
+                return index
+        raise ValueError("Cannot identify PyORBIT sampleMED in the posterior scores")
+
+    if mode == "median":
+        print("WARNING: 'median' uses an approximate physical sample; model_files "
+              "may use coordinate-wise sampler medians instead.", file=sys.stderr)
 
     # A physical sample close to all marginal medians is preferable to a
     # coordinate-wise median assembled from different samples.
@@ -443,6 +453,25 @@ def stellar_reflex_orbit(
     return east_star, north_star
 
 
+
+def planet_relative_orbit(
+    time_bjd: np.ndarray, parameters: OrbitParameters, tref: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Planet minus star in AU; the host star is at the origin.
+
+    The modeled star follows r_star = -Mp/(Mstar+Mp) * r_relative.
+    Divide the astrometric stellar reflex displacement by the mass ratio
+    and parallax, preserving exactly the PyORBIT sky orientation and phase.
+    """
+    mass_solar = parameters.planet_mass_earth / M_EARTH_PER_M_SUN
+    fraction = mass_solar / (parameters.stellar_mass_solar + mass_solar)
+    if fraction <= 0 or parameters.parallax_mas <= 0:
+        raise ValueError("Positive planet mass and parallax required for the relative orbit")
+    east_star, north_star = stellar_reflex_orbit(time_bjd, parameters, tref)
+    scale = fraction * parameters.parallax_mas
+    return -east_star / scale, -north_star / scale
+
+
 def _group_observations(
     time: np.ndarray,
     al_observed: np.ndarray,
@@ -514,8 +543,14 @@ def make_plot(args: argparse.Namespace) -> Path:
     else:
         raise ValueError("Provide either --tref or --results-log")
 
-    samples = load_posterior_samples(plot_dir, args.planet)
-    central_index = choose_central_index(samples, args.central)
+    if results_log is None:
+        guessed = plot_dir.parent.parent / f"{plot_dir.parent.name}_results.log"
+        if guessed.is_file():
+            results_log = guessed
+        else:
+            raise ValueError("Provide --results-log to identify stellar sampler spaces")
+    samples = load_posterior_samples(plot_dir, args.planet, results_log)
+    central_index = choose_central_index(samples, args.central, results_log)
     central = parameters_at(samples, central_index)
 
     model_file = locate_model_file(
@@ -635,19 +670,25 @@ def make_plot(args: argparse.Namespace) -> Path:
     x_time_grid = time_grid - time_zero
     x_time_obs = time_grouped - time_zero
 
-    fig = plt.figure(figsize=(11.8, 6.4))
+    fig = plt.figure(figsize=(13, 10))
     grid = GridSpec(
         2,
         2,
         figure=fig,
-        width_ratios=(1.05, 1.25),
-        height_ratios=(1.0, 1.0),
-        wspace=0.22,
-        hspace=0.08,
+        width_ratios=(1.0, 1.0),
+        height_ratios=(1.1, 0.9),
+        wspace=0.27,
+        hspace=0.32,
     )
-    ax_orbit = fig.add_subplot(grid[:, 0])
-    ax_ra = fig.add_subplot(grid[0, 1])
+    ax_orbit = fig.add_subplot(grid[0, 0])
+    ax_planet = fig.add_subplot(grid[0, 1])
+    ax_ra = fig.add_subplot(grid[1, 0])
     ax_dec = fig.add_subplot(grid[1, 1], sharex=ax_ra)
+    # Draw exactly one full relative orbit, independently of the data span.
+    relative_times = tref + np.linspace(0.0, central.P, args.grid_points)
+    central_planet_east, central_planet_north = planet_relative_orbit(
+        relative_times, central, tref
+    )
 
     # Posterior orbit realizations.
     for index in draw_indices:
@@ -660,6 +701,12 @@ def make_plot(args: argparse.Namespace) -> Path:
             alpha=args.posterior_alpha,
             linewidth=0.55,
             rasterized=True,
+        )
+        relative_times_draw = tref + np.linspace(0.0, params.P, args.grid_points)
+        planet_east, planet_north = planet_relative_orbit(relative_times_draw, params, tref)
+        ax_planet.plot(
+            planet_east, planet_north, color=args.posterior_color,
+            alpha=args.posterior_alpha, linewidth=0.55, rasterized=True,
         )
         ax_ra.plot(
             x_time_grid,
@@ -700,6 +747,38 @@ def make_plot(args: argparse.Namespace) -> Path:
         color=args.central_color,
         linewidth=1.8,
         zorder=10,
+    )
+
+    # The plotted curve is the stellar reflex orbit about the barycentre.
+    # The star's position therefore depends on the selected epoch.
+    star_epoch = tref if args.star_epoch is None else float(args.star_epoch)
+    star_east, star_north = stellar_reflex_orbit(
+        np.asarray([star_epoch]), central, tref
+    )
+    ax_orbit.scatter(
+        star_east, star_north,
+        marker=args.star_marker, s=args.star_size,
+        c=args.star_color, edgecolors="black", linewidths=0.6,
+        zorder=30, label=f"Star at BJD {star_epoch:.5f}",
+    )
+
+    # On the planet-relative panel, the star is at (0, 0) by definition.
+    ax_planet.plot(
+        central_planet_east, central_planet_north,
+        color=args.central_color, linewidth=1.8, zorder=10,
+    )
+    ax_planet.scatter(
+        [0.0], [0.0], marker=args.star_marker, s=args.star_size,
+        c=args.star_color, edgecolors="black", linewidths=0.6, zorder=30,
+        label="Star (origin)",
+    )
+    planet_east_at_epoch, planet_north_at_epoch = planet_relative_orbit(
+        np.asarray([star_epoch]), central, tref
+    )
+    ax_planet.scatter(
+        planet_east_at_epoch, planet_north_at_epoch, marker="o", s=32,
+        color=args.central_color, edgecolors="black", linewidths=0.5,
+        zorder=30, label=f"Planet at BJD {star_epoch:.3f}",
     )
 
     # Gaia AL constraints in the sky plane.
@@ -755,18 +834,53 @@ def make_plot(args: argparse.Namespace) -> Path:
     )
 
     _draw_direction_arrow(ax_orbit, central_east_grid, central_north_grid)
+    _draw_direction_arrow(ax_planet, central_planet_east, central_planet_north)
+    ax_orbit.set_title("Stellar reflex motion")
+    ax_planet.set_title("Planet orbit")
+    ax_planet.set_xlabel(r"$\Delta\alpha^*$ [AU]")
+    ax_planet.set_ylabel(r"$\Delta\delta$ [AU]")
+    ax_planet.set_aspect("equal", adjustable="box")
+    if args.planet_xlim is not None:
+        ax_planet.set_xlim(*args.planet_xlim)
+    if args.planet_ylim is not None:
+        ax_planet.set_ylim(*args.planet_ylim)
+    if not args.keep_ra_direction:
+        ax_planet.invert_xaxis()
+    planet_mass_solar = central.planet_mass_earth / M_EARTH_PER_M_SUN
+    relative_a_au = ((central.stellar_mass_solar + planet_mass_solar)
+                     * (central.P / DAYS_PER_JULIAN_YEAR) ** 2) ** (1.0 / 3.0)
+    parameter_text = (
+        rf"$a = {relative_a_au:.3f}$ AU" "\n"
+        rf"$e = {central.eccentricity:.3f}$" "\n"
+        rf"$i = {central.inclination:.1f}^\circ$" "\n"
+        rf"$\omega_{{\rm p}} = {central.omega:.1f}^\circ$" "\n"
+        rf"$\Omega = {central.Omega:.1f}^\circ$"
+    )
+    ax_planet.text(
+        0.03, 0.03, parameter_text, transform=ax_planet.transAxes,
+        ha="left", va="bottom", fontsize=9,
+        bbox=dict(facecolor="white", edgecolor="none", alpha=0.8), zorder=35,
+    )
 
     ax_orbit.set_xlabel(r"$\Delta\alpha^*$ [mas]")
     ax_orbit.set_ylabel(r"$\Delta\delta$ [mas]")
-    ax_orbit.set_aspect("equal", adjustable="datalim")
+    # With explicit limits, adjust the physical panel size rather than the
+    # data limits, so both axis ranges stay exactly as requested.
+    ax_orbit.set_aspect(
+        "equal", adjustable="box" if args.xlim or args.ylim else "datalim"
+    )
+    if args.xlim is not None:
+        ax_orbit.set_xlim(*args.xlim)
+    if args.ylim is not None:
+        ax_orbit.set_ylim(*args.ylim)
     if not args.keep_ra_direction:
         ax_orbit.invert_xaxis()
     #ax_orbit.legend(loc="best", frameon=True, fontsize=8)
 
     ax_ra.set_ylabel(r"$\Delta\alpha^*$ [mas]")
     ax_dec.set_ylabel(r"$\Delta\delta$ [mas]")
+    ax_ra.set_xlabel(f"BJD - {time_zero:.1f}")
     ax_dec.set_xlabel(f"BJD - {time_zero:.1f}")
-    ax_ra.tick_params(labelbottom=False)
     #ax_ra.legend(loc="best", frameon=True, fontsize=8)
 
     ax_orbit.text(
@@ -779,10 +893,20 @@ def make_plot(args: argparse.Namespace) -> Path:
         fontsize=13,
         fontweight="bold",
     )
-    ax_ra.text(
+    ax_planet.text(
         0.02,
         0.95,
         "b)",
+        transform=ax_planet.transAxes,
+        ha="left",
+        va="top",
+        fontsize=13,
+        fontweight="bold",
+    )
+    ax_ra.text(
+        0.02,
+        0.95,
+        "c)",
         transform=ax_ra.transAxes,
         ha="left",
         va="top",
@@ -792,7 +916,7 @@ def make_plot(args: argparse.Namespace) -> Path:
     ax_dec.text(
         0.02,
         0.95,
-        "c)",
+        "d)",
         transform=ax_dec.transAxes,
         ha="left",
         va="top",
@@ -800,7 +924,7 @@ def make_plot(args: argparse.Namespace) -> Path:
         fontweight="bold",
     )
 
-    for axis in (ax_orbit, ax_ra, ax_dec):
+    for axis in (ax_orbit, ax_planet, ax_ra, ax_dec):
         axis.tick_params(direction="in", top=True, right=True)
 
     fig.suptitle(args.title, y=0.99, fontsize=11)
@@ -849,7 +973,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--results-log",
         help="get_results log used to read Tref when --tref is omitted",
     )
-    parser.add_argument("--tref", type=float, help="PyORBIT global reference epoch")
+    parser.add_argument("--tref", type=float, help="PyORBIT global reference epoch (the results log is also needed for sampler spaces)")
     parser.add_argument(
         "--dataset", default="gaia4_epoch_astrometry", help="PyORBIT dataset name"
     )
@@ -928,6 +1052,30 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--central-color", default="#C44E52")
     parser.add_argument(
+        "--star-marker", default="*", help="Matplotlib marker for the star (default: *)"
+    )
+    parser.add_argument("--star-color", default="#ffca28", help="Star marker color")
+    parser.add_argument("--star-size", type=float, default=120.0, help="Star marker area in points squared")
+    parser.add_argument(
+        "--star-epoch", type=float, help="BJD for the star's position (default: PyORBIT Tref)"
+    )
+    parser.add_argument(
+        "--xlim", nargs=2, type=float, metavar=("MIN", "MAX"),
+        help="Sky-plane Delta(alpha*) limits in mas, in increasing order"
+    )
+    parser.add_argument(
+        "--ylim", nargs=2, type=float, metavar=("MIN", "MAX"),
+        help="Sky-plane Delta(delta) limits in mas, in increasing order"
+    )
+    parser.add_argument(
+        "--planet-xlim", nargs=2, type=float, metavar=("MIN", "MAX"),
+        help="Planet-relative Delta(alpha*) limits in AU, in increasing order"
+    )
+    parser.add_argument(
+        "--planet-ylim", nargs=2, type=float, metavar=("MIN", "MAX"),
+        help="Planet-relative Delta(delta) limits in AU, in increasing order"
+    )
+    parser.add_argument(
         "--keep-ra-direction",
         action="store_true",
         help="Do not reverse the Delta(alpha*) axis in the sky-plane panel",
@@ -942,6 +1090,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    for name in ("xlim", "ylim", "planet-xlim", "planet-ylim"):
+        limits = getattr(args, name.replace("-", "_"))
+        if limits is not None and (not np.all(np.isfinite(limits)) or limits[0] >= limits[1]):
+            parser.error(f"--{name} requires finite MIN < MAX")
+    if not np.isfinite(args.star_size) or args.star_size <= 0:
+        parser.error("--star-size must be positive and finite")
+    if args.star_epoch is not None and not np.isfinite(args.star_epoch):
+        parser.error("--star-epoch must be finite")
     try:
         make_plot(args)
     except Exception as exc:
