@@ -749,6 +749,12 @@ def make_plot(args: argparse.Namespace) -> Path:
         zorder=10,
     )
 
+    # Origin of the stellar reflex displacement (system barycentre).
+    ax_orbit.scatter(
+        [0.0], [0.0], marker="x", s=80, color="red", linewidths=1.8,
+        zorder=31, label="Barycentre",
+    )
+
     # The plotted curve is the stellar reflex orbit about the barycentre.
     # The star's position therefore depends on the selected epoch.
     star_epoch = tref if args.star_epoch is None else float(args.star_epoch)
