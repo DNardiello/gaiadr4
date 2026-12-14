@@ -7,16 +7,19 @@ requests, numpy and astropy. See --help for configuration and usage.
 
 import argparse
 import getpass
+import io
 import json
 import os
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pyvo
 import requests
 from astropy.table import Column, Table
+from astropy.io.votable import parse as parse_votable
 
 TAP_URL = "https://gaia.aip.de/tap"
 DELIVERY_URL = "https://gaia.aip.de/uws/data-delivery"
@@ -72,6 +75,58 @@ def source_id_argument(value):
         raise argparse.ArgumentTypeError("source_id must be a positive signed 64-bit integer")
 
 
+
+def read_delivery_votable(data):
+    """Repair AIP's boolean None tokens without changing array positions.
+
+    In VOTable TABLEDATA, '?' represents a missing boolean. Replace only
+    standalone None tokens inside columns declared as boolean; leave all
+    other text and all valid true/false values untouched.
+    """
+    root = ET.fromstring(data)
+    def local_name(element):
+        return element.tag.rsplit("}", 1)[-1]
+
+    # Do not silently use a failed or truncated TAP-style result.
+    for element in root.iter():
+        if local_name(element) == "INFO" and element.get("name", "").upper() == "QUERY_STATUS":
+            status = element.get("value", "").upper()
+            if status in {"ERROR", "OVERFLOW"}:
+                raise RuntimeError(f"Data Delivery query status {status}: {element.text or ''}")
+
+    repaired = 0
+    for table in (e for e in root.iter() if local_name(e) == "TABLE"):
+        fields = [e for e in table if local_name(e) == "FIELD"]
+        boolean_indices = {i for i, field in enumerate(fields)
+                           if field.get("datatype", "").lower() == "boolean"}
+        for tabledata in (e for e in table.iter() if local_name(e) == "TABLEDATA"):
+            for row in (e for e in tabledata if local_name(e) == "TR"):
+                cells = [e for e in row if local_name(e) == "TD"]
+                for index in boolean_indices:
+                    if index >= len(cells) or cells[index].text is None:
+                        continue
+                    words = cells[index].text.split()
+                    count = sum(word == "None" for word in words)
+                    if count:
+                        cells[index].text = " ".join("?" if word == "None" else word for word in words)
+                        repaired += count
+    if repaired:
+        print(f"Preserved {repaired} missing boolean values as VOTable nulls.")
+        data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return parse_votable(io.BytesIO(data)).get_first_table().to_table()
+
+
+def fetch_delivery_table(job, session):
+    """Fetch the raw result before Astropy parses the AIP VOTable."""
+    result_url = job.result_uri
+    parsed = urlparse(result_url or "")
+    if parsed.scheme != "https" or parsed.hostname != "gaia.aip.de":
+        raise RuntimeError("Unexpected Data Delivery result URL; refusing to send the API token.")
+    response = session.get(result_url, timeout=120)
+    response.raise_for_status()
+    return read_delivery_votable(response.content)
+
+
 def download(source_id, token):
     """Run the documented AIP TAP + Data Delivery UWS workflow."""
     session = requests.Session()
@@ -106,7 +161,7 @@ def download(source_id, token):
     delivery_job.run()
     delivery_job.wait()
     delivery_job.raise_if_error()
-    table = delivery_job.fetch_result().to_table()
+    table = fetch_delivery_table(delivery_job, session)
     if not len(table):
         raise RuntimeError(f"No epoch astrometry was returned for source {source_id}.")
     missing = REQUIRED_COLUMNS - set(table.colnames)
